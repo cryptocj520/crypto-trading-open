@@ -59,6 +59,7 @@ from decimal import Decimal
 from datetime import datetime, timedelta
 
 from ....logging import get_logger
+from ....adapters.exchanges.models import PositionData
 from ..interfaces import IGridStrategy, IGridEngine, IPositionTracker
 from ..models import (
     GridConfig, GridState, GridOrder, GridOrderSide,
@@ -1632,7 +1633,7 @@ class GridCoordinator:
         await self._place_take_profit_order()
         self.logger.info("✅ 止盈订单已更新")
 
-    async def _on_position_update_from_ws(self, position_info: Dict[str, Any]) -> None:
+    async def _on_position_update_from_ws(self, position_info: PositionData) -> None:
         """
         WebSocket持仓更新回调（事件驱动，实时响应）
 
@@ -1644,11 +1645,11 @@ class GridCoordinator:
                 return
 
             # 只处理当前交易对的持仓
-            if position_info.get('symbol') != self.config.symbol:
+            if position_info.symbol != self.config.symbol:
                 return
 
-            current_position = position_info.get('size', Decimal('0'))
-            entry_price = position_info.get('entry_price', Decimal('0'))
+            current_position = position_info.size
+            entry_price = position_info.entry_price
 
             # 检查是否有变化
             position_changed = (
