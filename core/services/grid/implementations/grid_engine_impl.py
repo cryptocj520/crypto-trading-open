@@ -96,6 +96,10 @@ class GridEngineImpl(IGridEngine):
         # 之前只在 grid_coordinator 的反手单中使用锁，但止盈订单、健康检查补单等也需要串行
         self._lighter_order_lock = asyncio.Lock()  # 全局下单锁
 
+        # 🔥 Lighter交易所：下单频率限制（滑动窗口）
+        self._order_timestamps: List[float] = []  # 记录最近1分钟内的下单时间戳
+        self._order_rate_limit_lock = asyncio.Lock()  # 频率限制锁
+
         # 🔥 新方案：通过 client_id 映射原始订单（替代价格验证方案）
         # 存储：client_id → 原始 GridOrder 对象
         # 用途：WebSocket 推送时通过 client_id 找到原始订单，使用原始价格挂反手单
@@ -177,6 +181,58 @@ class GridEngineImpl(IGridEngine):
             f"✅ 执行引擎初始化完成: {config.exchange}/{config.symbol}"
         )
 
+    async def _check_and_wait_for_rate_limit(self):
+        """
+        检查并等待频率限制（仅 Lighter 交易所）
+        
+        使用滑动窗口算法：记录最近1分钟内的下单时间戳，如果超过限制则等待
+        """
+        if not self.config:
+            return
+        
+        exchange_id = str(self.config.exchange).lower() if self.config.exchange else ''
+        if exchange_id != 'lighter':
+            return  # 仅对 Lighter 交易所生效
+        
+        max_orders = self.config.max_orders_per_minute
+        if max_orders <= 0:
+            return  # 无限制
+        
+        async with self._order_rate_limit_lock:
+            current_time = time.time()
+            one_minute_ago = current_time - 60.0
+            
+            # 清理1分钟前的记录（滑动窗口）
+            self._order_timestamps = [
+                ts for ts in self._order_timestamps if ts > one_minute_ago
+            ]
+            
+            # 检查是否超过限制
+            if len(self._order_timestamps) >= max_orders:
+                # 计算需要等待的时间（等待最早的下单时间超过1分钟）
+                oldest_timestamp = min(self._order_timestamps)
+                wait_time = 60.0 - (current_time - oldest_timestamp) + 0.1  # 加0.1秒缓冲
+                
+                if wait_time > 0:
+                    self.logger.warning(
+                        f"⏳ 下单频率限制：最近1分钟内已下单 {len(self._order_timestamps)}/{max_orders} 个，"
+                        f"等待 {wait_time:.1f} 秒后继续..."
+                    )
+                    await asyncio.sleep(wait_time)
+                    
+                    # 再次清理（等待期间可能有旧记录过期）
+                    current_time = time.time()
+                    one_minute_ago = current_time - 60.0
+                    self._order_timestamps = [
+                        ts for ts in self._order_timestamps if ts > one_minute_ago
+                    ]
+            
+            # 记录本次下单时间戳（在等待后记录，确保准确）
+            # 注意：实际下单会在 _place_order_internal 中执行，这里只是记录检查时间
+            # 为了更准确，我们会在实际下单成功后记录（在 _place_order_internal 中）
+            # 但为了简化，这里先记录检查时间
+            self._order_timestamps.append(time.time())
+
     async def place_order(self, order: GridOrder, batch_mode: bool = False, source: str = "未知") -> GridOrder:
         """
         下单
@@ -194,6 +250,11 @@ class GridEngineImpl(IGridEngine):
         exchange_id = str(self.config.exchange).lower(
         ) if self.config.exchange else ''
         if exchange_id == 'lighter':
+            # 🔥 检查并等待频率限制（在锁外执行，避免阻塞其他下单操作）
+            # 注意：频率限制检查内部有锁保护，确保线程安全
+            await self._check_and_wait_for_rate_limit()
+            
+            # 🔥 全局下单锁（确保所有下单操作串行）
             async with self._lighter_order_lock:
                 return await self._place_order_internal(order, batch_mode, source)
         else:

@@ -175,6 +175,10 @@ def create_grid_config(config_data: dict) -> GridConfig:
     if 'reverse_order_grid_distance' in grid_config:
         params['reverse_order_grid_distance'] = int(
             grid_config['reverse_order_grid_distance'])
+    
+    # 🔥 Lighter 交易所专用：下单频率限制
+    if 'max_orders_per_minute' in grid_config:
+        params['max_orders_per_minute'] = int(grid_config['max_orders_per_minute'])
 
     # 🛑 止损保护模式：添加止损保护参数
     if 'stop_loss_protection_enabled' in grid_config:

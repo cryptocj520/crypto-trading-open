@@ -269,7 +269,7 @@ class LighterWebSocket(LighterBase):
 
     async def subscribe_ticker(self, symbol: str, callback: Optional[Callable] = None):
         """
-        订阅ticker数据（使用market_stats频道）
+        订阅ticker数据（已禁用market_stats订阅，改用REST API轮询）
 
         Args:
             symbol: 交易对符号
@@ -283,8 +283,9 @@ class LighterWebSocket(LighterBase):
         if callback:
             self._ticker_callbacks.append(callback)
 
-        # 🔥 使用market_stats代替orderbook
-        await self.subscribe_market_stats(market_index, symbol)
+        # 🔥 已禁用market_stats订阅（根据用户要求）
+        # 价格更新将通过REST API轮询获取（在扫描器中实现）
+        logger.debug(f"已注册ticker回调: {symbol}（不订阅market_stats，使用REST API轮询）")
 
     async def subscribe_orderbook(self, market_index_or_symbol, symbol: Optional[str] = None):
         """
@@ -1303,92 +1304,151 @@ class LighterWebSocket(LighterBase):
 
                 # 连接WebSocket
                 ws_url = self.ws_url
-                logger.info(f"🔗 连接Lighter WebSocket...")
+                logger.info(f"🔗 连接Lighter WebSocket: {ws_url}")
 
+                # 🔥 修复 HTTP 403：添加必要的 HTTP 头
+                # Lighter WebSocket 可能需要特定的 Origin 或 User-Agent 头
+                # 从 URL 中提取 host 作为 Origin
+                from urllib.parse import urlparse
+                parsed_url = urlparse(ws_url)
+                origin = f"{parsed_url.scheme}://{parsed_url.netloc}"
+                
+                extra_headers = {
+                    "Origin": origin,
+                    "User-Agent": "lighter-python-client/1.0",
+                }
+                
                 # 🔥 修复：直接使用 async with 语法，不要提前 await
                 # 🔥 关键配置说明：
                 # - ping_interval=None: 禁用客户端主动发送ping（Lighter不接受客户端ping）
                 # - ping_timeout=20: 保留默认值，允许自动响应服务器的ping帧
                 # Lighter服务器会主动发ping，客户端必须自动回复pong（由websockets库处理）
-                async with websockets.connect(
-                    ws_url,
-                    ping_interval=None,    # ✅ 禁用客户端主动ping
-                    ping_timeout=20,       # ✅ 保留默认值，自动响应服务器ping
-                    close_timeout=10       # 关闭超时
-                ) as ws:
-                    logger.info("✅ WebSocket已连接并订阅成功")
-                    self._direct_ws = ws
+                # - extra_headers: 添加 Origin 和 User-Agent 头，避免 HTTP 403
+                try:
+                    async with websockets.connect(
+                        ws_url,
+                        ping_interval=None,    # ✅ 禁用客户端主动ping
+                        ping_timeout=20,       # ✅ 保留默认值，自动响应服务器ping
+                        close_timeout=10,      # 关闭超时
+                        extra_headers=extra_headers  # 🔥 添加 HTTP 头，避免 403
+                    ) as ws:
+                        logger.info("✅ WebSocket已连接并订阅成功")
+                        self._direct_ws = ws
 
-                    # 发送订阅消息
-                    if self.account_index:
-                        # 1️⃣ 订阅account_all_orders（订单状态推送）
-                        subscribe_msg = {
-                            "type": "subscribe",
-                            "channel": f"account_all_orders/{self.account_index}",
-                            "auth": auth_token
-                        }
-                        await ws.send(json.dumps(subscribe_msg))
-                        logger.info(
-                            f"📨 已发送订阅请求: account_all_orders/{self.account_index}")
+                        # 发送订阅消息
+                        if self.account_index:
+                            # 1️⃣ 订阅account_all_orders（订单状态推送）
+                            subscribe_msg = {
+                                "type": "subscribe",
+                                "channel": f"account_all_orders/{self.account_index}",
+                                "auth": auth_token
+                            }
+                            await ws.send(json.dumps(subscribe_msg))
+                            logger.info(
+                                f"📨 已发送订阅请求: account_all_orders/{self.account_index}")
 
-                        # 2️⃣ 订阅account_all（包含订单、成交、持仓完整数据）
-                        # 🔥 这个频道包含持仓数据，是持仓WebSocket推送的来源
-                        subscribe_all_msg = {
-                            "type": "subscribe",
-                            "channel": f"account_all/{self.account_index}",
-                            "auth": auth_token
-                        }
-                        await ws.send(json.dumps(subscribe_all_msg))
-                        logger.info(
-                            f"📨 已发送订阅请求: account_all/{self.account_index} (包含持仓数据)")
+                            # 2️⃣ 订阅account_all（包含订单、成交、持仓完整数据）
+                            # 🔥 这个频道包含持仓数据，是持仓WebSocket推送的来源
+                            subscribe_all_msg = {
+                                "type": "subscribe",
+                                "channel": f"account_all/{self.account_index}",
+                                "auth": auth_token
+                            }
+                            await ws.send(json.dumps(subscribe_all_msg))
+                            logger.info(
+                                f"📨 已发送订阅请求: account_all/{self.account_index} (包含持仓数据)")
 
-                        # 2.5️⃣ 订阅user_stats（账户余额统计）
-                        # 🔥 这个频道包含余额数据，是余额WebSocket推送的来源
-                        subscribe_stats_msg = {
-                            "type": "subscribe",
-                            "channel": f"user_stats/{self.account_index}",
-                            "auth": auth_token
-                        }
-                        await ws.send(json.dumps(subscribe_stats_msg))
-                        logger.info(
-                            f"📨 已发送订阅请求: user_stats/{self.account_index} (包含余额数据)")
+                            # 2.5️⃣ 订阅user_stats（账户余额统计）
+                            # 🔥 这个频道包含余额数据，是余额WebSocket推送的来源
+                            subscribe_stats_msg = {
+                                "type": "subscribe",
+                                "channel": f"user_stats/{self.account_index}",
+                                "auth": auth_token
+                            }
+                            await ws.send(json.dumps(subscribe_stats_msg))
+                            logger.info(
+                                f"📨 已发送订阅请求: user_stats/{self.account_index} (包含余额数据)")
 
-                    # 3️⃣ 订阅market_stats（无需认证）
-                    logger.debug("准备发送market_stats订阅")
-                    await self._send_market_stats_subscriptions()
+                        # 3️⃣ 订阅market_stats（无需认证）
+                        logger.debug("准备发送market_stats订阅")
+                        await self._send_market_stats_subscriptions()
 
-                    # 重置重连计数（连接成功）
-                    retry_count = 0
+                        # 重置重连计数（连接成功）
+                        retry_count = 0
 
-                    # 持续接收消息
-                    async for message in ws:
-                        try:
-                            data = json.loads(message)
-                            await self._handle_direct_ws_message(data)
-                        except json.JSONDecodeError as e:
-                            logger.error(f"❌ JSON解析失败: {e}")
-                        except Exception as e:
-                            logger.error(f"❌ 处理消息失败: {e}", exc_info=True)
+                        # 持续接收消息
+                        async for message in ws:
+                            try:
+                                data = json.loads(message)
+                                await self._handle_direct_ws_message(data)
+                            except json.JSONDecodeError as e:
+                                logger.error(f"❌ JSON解析失败: {e}")
+                            except Exception as e:
+                                logger.error(f"❌ 处理消息失败: {e}", exc_info=True)
 
-            except websockets.exceptions.ConnectionClosedError as e:
-                # WebSocket连接关闭
-                retry_count += 1
-                logger.warning(
-                    f"⚠️ WebSocket连接已关闭: {e}，5秒后重连 (第{retry_count}次)...")
-                await asyncio.sleep(5)
-                continue  # 外层循环会自动重连
+                except websockets.exceptions.InvalidStatusCode as e:
+                    # 🔥 HTTP 403 或其他状态码错误
+                    if e.status_code == 403:
+                        logger.error(
+                            f"❌ WebSocket连接被拒绝 (HTTP 403): {e}。"
+                            f"可能原因：\n"
+                            f"  1. API Key 权限不足（需要 WebSocket 订阅权限）\n"
+                            f"  2. Account Index 配置错误\n"
+                            f"  3. 服务器访问限制\n"
+                            f"建议：\n"
+                            f"  - 检查 lighter_config.yaml 中的 account_index 和 api_key_index\n"
+                            f"  - 运行 python3 tools/verify_lighter_apikey.py 验证 API Key\n"
+                            f"  - 检查网络连接和防火墙设置"
+                        )
+                    else:
+                        logger.error(
+                            f"❌ WebSocket连接失败 (HTTP {e.status_code}): {e}"
+                        )
+                    retry_count += 1
+                    retry_delay = min(retry_count * 10, 60)  # 403 错误时延长重试间隔
+                    logger.warning(f"⏳ {retry_delay}秒后重试 (第{retry_count}次)...")
+                    await asyncio.sleep(retry_delay)
+                    continue  # 外层循环会自动重连
+                
+                except websockets.exceptions.ConnectionClosedError as e:
+                    # WebSocket连接关闭
+                    retry_count += 1
+                    logger.warning(
+                        f"⚠️ WebSocket连接已关闭: {e}，5秒后重连 (第{retry_count}次)...")
+                    await asyncio.sleep(5)
+                    continue  # 外层循环会自动重连
+
+                except Exception as e:
+                    # 🔥 修复2：捕获所有异常，确保任务不退出
+                    retry_count += 1
+                    retry_delay = min(retry_count * 5, 60)  # 指数退避，最多60秒
+                    error_msg = str(e)
+                    if "403" in error_msg or "rejected" in error_msg.lower():
+                        logger.error(
+                            f"❌ WebSocket连接被拒绝 (第{retry_count}次): {e}\n"
+                            f"可能原因：API Key 权限不足或配置错误\n"
+                            f"建议运行: python3 tools/verify_lighter_apikey.py"
+                        )
+                    else:
+                        logger.error(
+                            f"❌ 直接WebSocket订阅失败 (第{retry_count}次): {e}，"
+                            f"{retry_delay}秒后重连...",
+                            exc_info=True
+                        )
+                    await asyncio.sleep(retry_delay)
+                    # 外层循环会自动重连
 
             except Exception as e:
-                # 🔥 修复2：捕获所有异常，确保任务不退出
+                # 🔥 捕获外层 try 块的所有其他异常
                 retry_count += 1
-                retry_delay = min(retry_count * 5, 60)  # 指数退避，最多60秒
+                retry_delay = min(retry_count * 5, 60)
                 logger.error(
-                    f"❌ 直接WebSocket订阅失败 (第{retry_count}次): {e}，"
+                    f"❌ WebSocket订阅外层异常 (第{retry_count}次): {e}，"
                     f"{retry_delay}秒后重连...",
                     exc_info=True
                 )
                 await asyncio.sleep(retry_delay)
-                # 外层循环会自动重连
+                continue  # 外层循环会自动重连
 
         logger.info("🛑 WebSocket订阅任务已停止")
 

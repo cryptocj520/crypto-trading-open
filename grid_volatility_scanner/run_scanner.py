@@ -109,7 +109,7 @@ def setup_logging(log_level: str = "INFO"):
 
 async def create_exchange_adapter(exchange_name: str):
     """
-    创建交易所适配器（仅用于公开市场数据，无需API密钥）
+    创建交易所适配器（从配置文件加载API密钥）
 
     Args:
         exchange_name: 交易所名称（lighter/hyperliquid/backpack等）
@@ -122,18 +122,31 @@ async def create_exchange_adapter(exchange_name: str):
     print(f"🔌 正在连接交易所: {exchange_name}")
 
     try:
-        # 创建最小配置对象（仅用于公开市场数据）
-        # 由于只是订阅WebSocket的公开数据流，不需要真实的API密钥
-        exchange_config = ExchangeConfig(
-            exchange_id=exchange_name,
-            name=exchange_name.capitalize(),
-            exchange_type=ExchangeType.FUTURES,  # 默认使用FUTURES类型
-            api_key="",  # 空密钥（仅获取公开数据）
-            api_secret="",  # 空密钥（仅获取公开数据）
-            testnet=False
-        )
-
-        print(f"   📡 仅订阅公开市场数据，无需API密钥")
+        # 🔥 对于 Lighter，不传入 API 密钥，让适配器自动从 lighter_config.yaml 加载
+        # 这样可以使用配置文件中的 API 密钥来建立 WebSocket 连接
+        if exchange_name == "lighter":
+            # 创建最小配置对象，不传入 API 密钥
+            # Lighter 适配器会自动从 lighter_config.yaml 加载配置
+            exchange_config = ExchangeConfig(
+                exchange_id=exchange_name,
+                name=exchange_name.capitalize(),
+                exchange_type=ExchangeType.FUTURES,
+                api_key="",  # 留空，让适配器从配置文件加载
+                api_secret="",  # 留空，让适配器从配置文件加载
+                testnet=False
+            )
+            print(f"   📡 将从 lighter_config.yaml 加载 API 配置")
+        else:
+            # 其他交易所保持原有逻辑
+            exchange_config = ExchangeConfig(
+                exchange_id=exchange_name,
+                name=exchange_name.capitalize(),
+                exchange_type=ExchangeType.FUTURES,
+                api_key="",
+                api_secret="",
+                testnet=False
+            )
+            print(f"   📡 仅订阅公开市场数据，无需API密钥")
 
         # 获取交易所工厂
         factory = get_exchange_factory()

@@ -20,9 +20,9 @@ api_config:
   # ACCOUNT_INDEX: 账户索引
   # API_KEY_INDEX: API Key索引
   auth:
-    api_key_private_key: "111111111111111111111111"  # 需要配置
-    account_index: 11111          # 账户索引 (十进制)
-    api_key_index: 2             # API Key索引
+    api_key_private_key: "0x57c0490f58a89c9749ab5b94c143dc496c32d9731e37467af284810865994a503d4ad669a16f266b"  # 需要配置
+    account_index: 418134         # 账户索引 (十进制)
+    api_key_index: 0             # API Key索引
   
   # SDK安装说明
   sdk_install_command: "pip install git+https://github.com/elliottech/lighter-python.git"

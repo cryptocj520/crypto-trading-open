@@ -87,6 +87,15 @@ class GridConfig:
     rest_position_query_interval: int = 1    # REST持仓查询间隔（秒，默认1秒）
     fee_rate: Decimal = Decimal('0.0001')    # 手续费率（默认万分之1）
     
+    # 🔥 Lighter 交易所专用：下单频率限制
+    max_orders_per_minute: int = 0           # 每分钟最大下单数量（默认0=无限制，仅Lighter生效）
+    # 说明：
+    #   - 仅对 Lighter 交易所生效
+    #   - 限制所有网格下单操作（反手单、健康检查补单、止盈单等）
+    #   - 使用滑动窗口算法，确保每分钟不超过指定数量
+    #   - 设置为 0 表示不限制（默认行为）
+    #   - 建议值：20-60（根据交易所API限制调整）
+    
     # 保证金模式（交易所参数）
     margin_mode: str = "isolated"            # 保证金模式（"isolated"=逐仓, "cross"=全仓，默认逐仓）
     # 说明：不同交易所的保证金模式设置

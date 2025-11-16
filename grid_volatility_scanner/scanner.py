@@ -79,6 +79,11 @@ class GridVolatilityScanner:
         self._received_ticker_symbols = set()  # 实际收到价格推送的代币集合
         self._no_data_symbols = []  # 订阅成功但无数据的代币列表
 
+        # 🔥 REST API 轮询任务
+        self._polling_task: Optional[asyncio.Task] = None
+        self._polling_interval = 0.5  # 轮询间隔（秒），0.5秒一次
+        self._ticker_callbacks = []  # 存储已注册的ticker回调函数
+
         logger.info("网格波动率扫描器初始化")
 
     def _get_default_config_path(self) -> str:
@@ -450,18 +455,28 @@ class GridVolatilityScanner:
                 if not ticker_symbol:
                     return
 
-                # 🔥 使用映射表快速查找
-                matched_symbol = symbol_map.get(ticker_symbol)
+                # 🔥 首先尝试直接匹配（如果ticker.symbol已经是标准格式）
+                matched_symbol = None
+                if ticker_symbol in symbols_to_monitor:
+                    matched_symbol = ticker_symbol
+                else:
+                    # 🔥 使用映射表查找（ticker.symbol是基础符号，如 "BTC"）
+                    matched_symbol = symbol_map.get(ticker_symbol)
 
                 if matched_symbol:
                     await self._on_ticker_update(matched_symbol, ticker)
-                # else:
-                #     # 调试：记录未匹配的symbol
-                #     logger.debug(f"未匹配的ticker: {ticker_symbol}")
+                else:
+                    # 调试：记录未匹配的symbol（降低日志级别，避免刷屏）
+                    logger.debug(f"未匹配的ticker: {ticker_symbol} (可能不在监控列表中)")
 
             except Exception as e:
                 logger.error(
                     f"统一回调处理失败 (ticker={getattr(ticker, 'symbol', 'unknown')}): {e}")
+                import traceback
+                logger.debug(traceback.format_exc())
+
+        # 🔥 保存回调函数引用（用于REST API轮询）
+        self._ticker_callbacks = [unified_ticker_callback]
 
         # 🔥 分批订阅（避免一次性发送过多订阅消息导致部分失败）
         batch_size = 20  # 每批20个
@@ -544,6 +559,13 @@ class GridVolatilityScanner:
         logger.info(f"   如果显示的代币数<{subscription_count}，说明部分市场暂时无交易活动")
         logger.info(f"📊 将在运行5分钟后生成详细的订阅统计报告")
         logger.info("=" * 80)
+        
+        # 🔥 启动REST API轮询任务（替代market_stats WebSocket订阅）
+        if self._ticker_callbacks:
+            logger.info("🚀 启动REST API轮询任务（替代market_stats订阅）")
+            self._polling_task = asyncio.create_task(
+                self._poll_ticker_prices(symbols_to_monitor, symbol_map)
+            )
 
     async def _on_ticker_update(self, symbol: str, ticker):
         """
@@ -643,6 +665,137 @@ class GridVolatilityScanner:
                 f"循环={grid.complete_cycles}, "
                 f"APR={grid.estimated_apr:.2f}%"
             )
+
+    async def _poll_ticker_prices(self, symbols: List[str], symbol_map: Dict[str, str]):
+        """
+        REST API 轮询任务（替代 market_stats WebSocket 订阅）
+
+        定期调用 REST API 获取价格并触发回调函数，模拟 WebSocket 推送
+
+        Args:
+            symbols: 需要轮询的交易对列表（标准格式，如 "BTC-USD"）
+            symbol_map: 符号映射表（基础符号 -> 标准格式）
+        """
+        logger.info(f"🔄 开始REST API轮询任务: {len(symbols)} 个交易对，间隔 {self._polling_interval} 秒")
+        
+        # 构建反向映射（标准格式 -> 基础符号，用于API调用）
+        # Lighter API 可能需要基础符号（如 "BTC"）而不是完整格式（如 "BTC-USD"）
+        api_symbol_map = {}
+        for std_symbol in symbols:
+            # 提取基础符号（如 "BTC-USD" -> "BTC"）
+            base_symbol = std_symbol.split('-')[0] if '-' in std_symbol else std_symbol
+            api_symbol_map[std_symbol] = base_symbol
+        
+        poll_count = 0
+        success_count = 0
+        error_count = 0
+        
+        while self._running:
+            try:
+                poll_count += 1
+                batch_success = 0
+                batch_errors = 0
+                
+                # 分批轮询，避免一次性请求过多导致API限流
+                batch_size = 10  # 每批10个
+                for i in range(0, len(symbols), batch_size):
+                    batch_symbols = symbols[i:i + batch_size]
+                    
+                    # 并发获取本批次的价格
+                    tasks = []
+                    for std_symbol in batch_symbols:
+                        # 使用标准格式调用API（适配器会处理格式转换）
+                        tasks.append(self._fetch_ticker_with_retry(std_symbol))
+                    
+                    # 等待本批次完成
+                    results = await asyncio.gather(*tasks, return_exceptions=True)
+                    
+                    # 处理结果并触发回调
+                    for idx, result in enumerate(results):
+                        std_symbol = batch_symbols[idx]
+                        if isinstance(result, Exception):
+                            batch_errors += 1
+                            error_count += 1
+                            logger.debug(f"轮询失败 {std_symbol}: {result}")
+                        elif result:
+                            # 成功获取ticker，触发回调
+                            ticker = result
+                            batch_success += 1
+                            success_count += 1
+                            
+                            # 🔥 确保ticker.symbol是正确的格式（使用我们传入的std_symbol）
+                            # 因为适配器可能返回基础符号，我们需要确保回调能正确匹配
+                            if not hasattr(ticker, 'symbol') or not ticker.symbol:
+                                ticker.symbol = std_symbol
+                            elif ticker.symbol != std_symbol and std_symbol not in symbol_map.values():
+                                # 如果ticker.symbol是基础符号，但std_symbol是标准格式，保持ticker.symbol不变
+                                # 让回调函数通过symbol_map匹配
+                                pass
+                            
+                            # 触发所有已注册的回调函数
+                            for callback in self._ticker_callbacks:
+                                try:
+                                    if asyncio.iscoroutinefunction(callback):
+                                        await callback(ticker)
+                                    else:
+                                        callback(ticker)
+                                except Exception as e:
+                                    logger.error(f"回调函数执行失败 {std_symbol}: {e}")
+                                    import traceback
+                                    logger.debug(traceback.format_exc())
+                    
+                    # 批次之间添加小延迟，避免API限流
+                    if i + batch_size < len(symbols):
+                        await asyncio.sleep(0.2)  # 200ms延迟
+                
+                # 每10次轮询输出一次统计（更频繁的反馈）
+                if poll_count % 10 == 0:
+                    logger.info(
+                        f"📊 轮询统计: 总次数={poll_count}, "
+                        f"成功={success_count}, 失败={error_count}, "
+                        f"成功率={success_count/(success_count+error_count)*100 if (success_count+error_count) > 0 else 0:.1f}%"
+                    )
+                
+                # 等待下一次轮询
+                await asyncio.sleep(self._polling_interval)
+                
+            except asyncio.CancelledError:
+                logger.info("🛑 REST API轮询任务已取消")
+                break
+            except Exception as e:
+                logger.error(f"轮询任务错误: {e}")
+                await asyncio.sleep(5)  # 出错后等待5秒再继续
+        
+        logger.info(f"✅ REST API轮询任务已停止: 总次数={poll_count}, 成功={success_count}, 失败={error_count}")
+    
+    async def _fetch_ticker_with_retry(self, symbol: str, max_retries: int = 2):
+        """
+        获取ticker数据（带重试机制）
+        
+        Args:
+            symbol: 交易对符号
+            max_retries: 最大重试次数
+            
+        Returns:
+            TickerData对象，失败返回None
+        """
+        for attempt in range(max_retries + 1):
+            try:
+                ticker = await self.adapter.get_ticker(symbol)
+                # 🔥 修复：TickerData 使用 last 属性，不是 last_price
+                if ticker and hasattr(ticker, 'last') and ticker.last and ticker.last > 0:
+                    return ticker
+                elif ticker:
+                    # 调试：记录无效价格的情况
+                    logger.debug(f"获取到无效ticker: {symbol}, last={getattr(ticker, 'last', None)}")
+                return None
+            except Exception as e:
+                if attempt < max_retries:
+                    await asyncio.sleep(0.5)  # 重试前等待
+                    continue
+                logger.debug(f"获取ticker失败 {symbol} (尝试 {attempt + 1}/{max_retries + 1}): {e}")
+                return None
+        return None
 
     async def _monitor_prices(self):
         """
@@ -908,6 +1061,15 @@ class GridVolatilityScanner:
         logger.info("清理资源...")
 
         try:
+            # 停止轮询任务
+            if self._polling_task and not self._polling_task.done():
+                logger.info("停止REST API轮询任务...")
+                self._polling_task.cancel()
+                try:
+                    await self._polling_task
+                except asyncio.CancelledError:
+                    pass
+            
             # 断开交易所连接
             if self.adapter:
                 await self.adapter.disconnect()

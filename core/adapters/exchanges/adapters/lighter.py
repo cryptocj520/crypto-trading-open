@@ -152,6 +152,15 @@ class LighterAdapter(ExchangeAdapter):
                 config_dict['api_key_index'] = auth_config.get(
                     'api_key_index', 0)
                 config_dict['testnet'] = api_config.get('testnet', False)
+                
+                # 🔥 从配置文件加载 WebSocket URL
+                if not config_dict.get('ws_url'):
+                    if config_dict['testnet']:
+                        ws_url = api_config.get('ws_testnet_url')
+                    else:
+                        ws_url = api_config.get('ws_mainnet_url')
+                    if ws_url:
+                        config_dict['ws_url'] = ws_url
 
                 if self.logger:
                     self.logger.info("✅ 从lighter_config.yaml加载API配置")
@@ -159,10 +168,10 @@ class LighterAdapter(ExchangeAdapter):
                 if self.logger:
                     self.logger.warning(f"⚠️ 无法从配置文件加载Lighter配置: {e}")
 
-        # 添加可选配置
+        # 添加可选配置（如果ExchangeConfig中有，优先使用）
         if hasattr(config, 'api_url'):
             config_dict['api_url'] = config.api_url
-        if hasattr(config, 'ws_url'):
+        if hasattr(config, 'ws_url') and config.ws_url:
             config_dict['ws_url'] = config.ws_url
 
         return config_dict
