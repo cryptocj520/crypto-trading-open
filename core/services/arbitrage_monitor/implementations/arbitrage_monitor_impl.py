@@ -759,9 +759,9 @@ class ArbitrageMonitorService(IArbitrageMonitorService):
             if book1["bid"] > book2["ask"]:
                 spread_abs = book1["bid"] - book2["ask"]
                 spread_pct = (spread_abs / book2["ask"]) * Decimal("100")
-            
-            spreads.append(PriceSpread(
-                symbol=symbol,
+                
+                spreads.append(PriceSpread(
+                    symbol=symbol,
                     exchange_buy=exchange2,      # 在exchange2以ask2价格买入
                     exchange_sell=exchange1,     # 在exchange1以bid1价格卖出
                     price_buy=book2["ask"],      # 买入价格（exchange2的卖1价）
@@ -770,8 +770,8 @@ class ArbitrageMonitorService(IArbitrageMonitorService):
                     size_sell=book1["bid_size"], # 卖出深度
                     spread_abs=spread_abs,       # 绝对价差
                     spread_pct=spread_pct,       # 百分比价差
-                timestamp=datetime.now()
-            ))
+                    timestamp=datetime.now()
+                ))
         
         # 🔥 按价差百分比降序排列（最大收益排在前面）
         spreads.sort(key=lambda x: x.spread_pct, reverse=True)
